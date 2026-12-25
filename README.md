@@ -32,6 +32,8 @@ humans what the thing is and how it works.
 > mining, building, farming, husbandry, ranged and melee combat, night survival on Normal
 > difficulty. The Nether and the End are unexplored by this harness and unsupported until they
 > aren't. Expect sharp edges; they are listed honestly below.
+>
+> **Cobblemon Fork (Opt-In):** This fork adds opt-in **Cobblemon** (`1.8.4+1.21.1` / NeoForge `21.1.x` / Minecraft `1.21.1`) protocol, registry-overlay, fair-play perception, and verb support gated behind `COBBLEMON_ENABLED=true` (vanilla mode remains the default). See [**`docs/COBBLEMON.md`**](docs/COBBLEMON.md) for architecture, API endpoints, automated tests (`npm test`), honest limitations, and the live integration test checklist.
 
 ---
 
