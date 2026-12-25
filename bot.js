@@ -7,6 +7,7 @@ const armorManager = require('mineflayer-armor-manager')
 const express = require('express')
 const fs = require('fs')
 const { Vec3 } = require('vec3')
+const { createCobblemonRuntime } = require('./lib/cobblemon')
 
 // .env support (07-20, the second pilot's report: "showing Claude not Vesper despite the
 // .env setting") — the README promised .env configuration but nothing ever LOADED the file.
@@ -20,7 +21,9 @@ try {
 
 const HOST = process.env.MC_HOST || 'localhost'
 const PORT = parseInt(process.env.MC_PORT || '25565')
-const VERSION = process.env.MC_VERSION || '1.21.8'
+const cobblemon = createCobblemonRuntime({ env: process.env, baseDir: __dirname })
+const VERSION = cobblemon.config.mcVersion
+const AUTH = cobblemon.config.auth
 const USERNAME = process.env.MC_USER || 'Claude'
 const CTRL_PORT = parseInt(process.env.CTRL_PORT || '3000')
 const VIEW_PORT = parseInt(process.env.VIEW_PORT || '3001')
@@ -32,7 +35,7 @@ const BIND_HOST = process.env.BIND_HOST || '127.0.0.1'
 const bot = mineflayer.createBot({
   // MC_VERSION=auto lets mineflayer detect the server's version from the handshake
   host: HOST, port: PORT, username: USERNAME,
-  version: VERSION === 'auto' ? false : VERSION, auth: 'offline',
+  version: VERSION === 'auto' ? false : VERSION, auth: AUTH,
   checkTimeoutInterval: 60000    // tolerate a slow server before assuming a keep-alive timeout
   // NOTE on chat signing (2026-07-13): 'disableChatSigning: true' stops the sporadic
   // 'chat_validation_failed' kick but the server then SILENTLY DROPS every outbound
@@ -41,6 +44,7 @@ const bot = mineflayer.createBot({
   // muteness, so signing stays ON. Keep messages short; on kick: relaunch same port,
   // reset heartbeat cursor.
 })
+cobblemon.attachClient(bot)
 
 // ---- connection hardening (cannibalized from Mindcraft's mcdata.js): cheap plumbing that keeps a
 // long-running bot alive on real servers. (a) throttle position/look packets to <=1 per 50ms so
@@ -119,6 +123,7 @@ async function collectSafely (block) {
 
 bot.once('spawn', () => {
   mcData = require('minecraft-data')(bot.version)
+  cobblemon.onSpawn(bot, mcData)
   const moves = new Movements(bot)
   // ---- CONSIDERATE PLAYER: don't vandalize builds/terrain, don't litter ----
   moves.canDig = false            // NEVER break blocks to travel — protects your house AND the
@@ -358,9 +363,12 @@ function resolveBlockIds(name) {
   const exact = mcData.blocksByName[name]
   if (exact) return [exact.id]
   // partial / fuzzy match across block names
-  return Object.values(mcData.blocksByName)
+  const vanilla = Object.values(mcData.blocksByName)
     .filter(b => b.name.includes(name))
     .map(b => b.id)
+  if (!cobblemon.config.enabled) return vanilla
+  const extra = cobblemon.registryOverlay.resolveBlockIdsByName(name)
+  return Array.from(new Set(vanilla.concat(extra)))
 }
 function resolveItem(name) {
   if (!mcData) return null
@@ -2200,7 +2208,12 @@ app.get('/inventory', (req, res) => {
   if (!ready) return err(res, new Error('not ready'))
   const dur = (i) => (i.maxDurability > 0)
     ? { durability: i.maxDurability - (i.durabilityUsed || 0), maxDurability: i.maxDurability } : {}
-  const items = bot.inventory.items().map(i => ({ name: i.name, count: i.count, slot: i.slot, ...dur(i) }))
+  const itemName = (i) => {
+    if (!cobblemon.config.enabled || (i.name && i.name !== 'unknown')) return i.name
+    const info = cobblemon.registryOverlay.resolveItemInfo(i)
+    return (info && info.resolved) ? info.fullName : i.name
+  }
+  const items = bot.inventory.items().map(i => ({ name: itemName(i), count: i.count, slot: i.slot, ...dur(i) }))
   // worn armor (slots 5..8) + offhand (45) never show in items() — report them with durability
   const armorNames = ['head', 'torso', 'legs', 'feet']
   const worn = [5, 6, 7, 8].map((s, idx) => {
@@ -3856,6 +3869,7 @@ app.get('/scene', (req, res) => {
       else if (ws.inWater) bodyAlert = `IN WATER${ws.current ? ' + CURRENT (being pushed)' : ''}${ws.oxygen < 20 ? `, O2 ${ws.oxygen}` : ''}. `
       else if (ws.current) bodyAlert = 'flowing water underfoot (current). '
     }
+    const cobbleAdd = cobblemon.buildSceneAddendum({ bot, entityPerceptible, losClear, airFlood, canSeeBlock, isExposed, touchesFill, compass, round })
     const summary =
       bodyAlert +
       `Facing ${facing}. ` +
@@ -3868,9 +3882,11 @@ app.get('/scene', (req, res) => {
       (heard ? `Hear: ${heard}. ` : '') +
       `Entities: ${entSummary}. ` +
       (threats.length ? `THREATS: ${threats.slice(0, 4).map(t => `${t.name} ${t.dir} ${t.dist}`).join(', ')}. ` : '') +
+      cobbleAdd.line +
       (resPhrases.length ? `Resources: ${resPhrases.join(', ')}.` : `No notable resources in ${SCENE_RESOURCE_R}.`)
 
     const payload = { summary, facing, biome, time, threats, spatial: around, veins, sky: oh, water: ws, hear: heard }
+    if (cobbleAdd.data) payload.cobblemon = cobbleAdd.data
     if (verbose) { payload.entities = groups; payload.ahead = ahead; payload.resources = notable; payload.held = held; payload.spatial_old = spatialSummary(bot) }
     ok(res, payload)
   } catch (e) { err(res, e) }
@@ -4431,7 +4447,8 @@ app.get('/boot', (req, res) => {
       summary, pos: round(pos), health: bot.health, food: bot.food, xpLevel: bot.experience.level, held, armor,
       sky: oh, chatSeq, seenCells: SEEN.size,
       waypoints: Object.keys(waypoints.list()), runningJobs: jl.map(j => ({ id: j.id, name: j.name })),
-      reflexes: reflexes.map(r => ({ name: r.name, on: r.on }))
+      reflexes: reflexes.map(r => ({ name: r.name, on: r.on })),
+      ...(cobblemon.config.enabled ? { cobblemon: { enabled: true, modLoader: cobblemon.config.modLoader, negotiated: !!(cobblemon.handshake && cobblemon.handshake.getStatus().negotiated) } } : {})
     })
   } catch (e) { err(res, e) }
 })
@@ -5080,6 +5097,16 @@ app.get('/smelt', async (req, res) => {
       ok(res, { smelted: inputName, requested: smeltCount, got: taken ? { name: taken.name, count: taken.count } : null })
     } catch (e) { try { furnace.close() } catch (x) {} ; err(res, e) }
   } catch (e) { err(res, e) }
+})
+
+cobblemon.registerRoutes({
+  app,
+  ok,
+  err,
+  bot,
+  isReady: () => ready,
+  perceptionDeps: { entityPerceptible, losClear, airFlood, canSeeBlock, isExposed, touchesFill, compass, round },
+  goals
 })
 
 app.listen(CTRL_PORT, BIND_HOST, () => console.log(`[bot] control API on http://${BIND_HOST}:${CTRL_PORT}`))

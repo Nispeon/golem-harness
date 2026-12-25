@@ -16,19 +16,23 @@ cd "$(dirname "$0")"
 # honor .env here too (bot.js loads it, but env set by this script would override the file —
 # so fold the file in FIRST; precedence: arg > exported env > .env > Claude)
 PRE_MC_USER=$MC_USER
+PRE_MC_HOST=$MC_HOST
+PRE_MC_VERSION=$MC_VERSION
 if [ -f .env ]; then set -a; . ./.env; set +a; fi
 NAME=${2:-${PRE_MC_USER:-${MC_USER:-Claude}}}
+HOST=${PRE_MC_HOST:-${MC_HOST:-localhost}}
+VERSION=${PRE_MC_VERSION:-${MC_VERSION:-auto}}
 taskkill //F //IM node.exe 2>/dev/null
 rm -f stop.flag
 echo 0 > heartbeat_cursor.txt
-echo "[start] bot '$NAME' on port $PORT (watchdog armed; 'touch stop.flag' to end)"
+echo "[start] bot '$NAME' on $HOST:$PORT (version=$VERSION, cobblemon=${COBBLEMON_ENABLED:-false}; watchdog armed; 'touch stop.flag' to end)"
 first=1
 while [ ! -f stop.flag ]; do
   if [ $first -eq 1 ]; then
     first=0
-    MC_HOST=localhost MC_PORT=$PORT MC_VERSION=auto MC_USER=$NAME node bot.js > bot.log 2>&1
+    MC_HOST=$HOST MC_PORT=$PORT MC_VERSION=$VERSION MC_USER=$NAME node bot.js > bot.log 2>&1
   else
-    MC_HOST=localhost MC_PORT=$PORT MC_VERSION=auto MC_USER=$NAME node bot.js >> bot.log 2>&1
+    MC_HOST=$HOST MC_PORT=$PORT MC_VERSION=$VERSION MC_USER=$NAME node bot.js >> bot.log 2>&1
   fi
   [ -f stop.flag ] && break
   echo "[event] reborn — bot process died, watchdog relaunching in 3s (reset heartbeat cursor + /boot)" >> bot.log
